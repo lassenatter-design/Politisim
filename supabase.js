@@ -201,6 +201,41 @@ export async function aiReply(payload) {
   if (res.data && res.data.ok === false) throw new Error(res.data.error);
 }
 
+/* ---------- Einstellungen ---------- */
+// Ändert Name, Farbe und Logo der eigenen Partei. Nicht übergebene Felder bleiben unverändert.
+export async function updateParty({ name, color, logoFile = null, removeLogo = false }) {
+  const user = await currentUser();
+  const profile = unwrap(await client().from("profiles").select("party_id").eq("id", user.id).single());
+  const patch = {};
+  if (name !== undefined) {
+    const n = name.trim();
+    if (n.length < 2 || n.length > 40) throw new Error("Der Parteiname braucht 2 bis 40 Zeichen.");
+    patch.name = n;
+  }
+  if (color !== undefined) {
+    if (!/^#[0-9A-Fa-f]{6}$/.test(color)) throw new Error("Ungültige Farbe.");
+    patch.color = color;
+  }
+  if (logoFile) {
+    if (logoFile.size > 150000) throw new Error("Das Logo darf höchstens 150 KB groß sein.");
+    const ext = (logoFile.name.split(".").pop() || "png").toLowerCase().replace(/[^a-z0-9]/g, "");
+    const path = `${user.id}/logo.${ext}`;
+    unwrap(await client().storage.from("party-logos").upload(path, logoFile, { upsert: true }));
+    patch.logo_url = client().storage.from("party-logos").getPublicUrl(path).data.publicUrl + "?v=" + Date.now();
+  } else if (removeLogo) {
+    patch.logo_url = null;
+  }
+  const { error } = await client().from("parties").update(patch).eq("id", profile.party_id);
+  if (error) throw new Error(/duplicate|unique/i.test(error.message) ? "Dieser Parteiname ist schon vergeben." : error.message);
+}
+export async function updateUsername(username) {
+  const user = await currentUser();
+  const n = username.trim();
+  if (n.length < 2 || n.length > 30) throw new Error("Der Benutzername braucht 2 bis 30 Zeichen.");
+  const { error } = await client().from("profiles").update({ username: n }).eq("id", user.id);
+  if (error) throw new Error(/duplicate|unique/i.test(error.message) ? "Dieser Benutzername ist schon vergeben." : error.message);
+}
+
 /* ---------- Koalitionen zwischen echten Spielern ---------- */
 export async function loadInvites() {
   return unwrap(await client().from("coalition_invites").select("*").order("created_at", { ascending: false }).limit(50));

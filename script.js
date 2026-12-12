@@ -4,7 +4,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, TICK_FUNCTION } from "./config.js";
 import { renderParliament } from "./parliament.js";
 
 const DAY = 864e5;
-const TABS = { home: "Übersicht", parl: "Bundestag", laws: "Gesetze", coal: "Koalition", deb: "Debatten", chat: "Chat", stats: "Statistik" };
+const TABS = { home: "Übersicht", parl: "Bundestag", laws: "Gesetze", coal: "Koalition", deb: "Debatten", chat: "Chat", stats: "Statistik", settings: "Einstellungen" };
 const CHANNELS = [["global", "Globalchat"], ["party", "Parteichat"], ["coalition", "Koalitionschat"], ["bundestag", "Bundestagschat"]];
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -201,6 +201,18 @@ const views = {
     const tabs = CHANNELS.filter((c) => c[0] !== "coalition" || G.coalition).map((c) => `<button data-c="${c[0]}" class="${c[0] === chan ? "on" : ""}">${c[1]}</button>`).join("");
     return `<div class="card"><h2>Chat</h2><div class="tabs">${tabs}</div><div class="chat" id="cl"></div><p id="err" class="err sm"></p><div style="display:flex;gap:8px"><input id="ci" maxlength="300" placeholder="Nachricht schreiben" style="margin:0"><button class="b" id="cs">Senden</button></div></div>`;
   },
+  async settings() {
+    const m = G.myParty;
+    return `<div class="grid"><div class="card"><h2>Partei</h2>
+    <label for="sn">Parteiname</label><input id="sn" maxlength="40" value="${esc(m.name)}">
+    <label for="sc">Parteifarbe</label><input id="sc" type="color" value="${esc(m.color)}">
+    <label for="sl">Neues Logo (optional, bis 150 KB)</label><input id="sl" type="file" accept="image/*">
+    ${m.logo_url ? `<p class="sm"><img class="logo" src="${esc(m.logo_url)}" alt="" style="display:inline-flex;vertical-align:middle"> Aktuelles Logo <label style="display:inline;margin-left:12px"><input type="checkbox" id="rl"> Logo entfernen</label></p>` : ""}
+    <p id="err" class="err sm"></p><button class="b" id="sp">Speichern</button></div>
+    <div class="card"><h2>Spieler</h2><label for="su">Benutzername</label><input id="su" maxlength="30" value="${esc(G.profile.username)}">
+    <p id="err2" class="err sm"></p><button class="b" id="sus">Speichern</button>
+    <p class="sm mu" style="margin-top:12px">Politische Positionen, Sitze und Statistiken lassen sich hier nicht ändern.</p></div></div>`;
+  },
   async stats() {
     const s = stats(G.myParty);
     const hist = G.elections.map((e) => `<div class="row"><span class="n">Tag ${e.day_number}</span><span>${[...e.election_results].sort((a, b) => b.vote_share - a.vote_share).slice(0, 3).map((r) => `${esc(pName(r.party_id))} ${(r.vote_share * 100).toFixed(0)} %`).join(" · ")}</span></div>`).join("");
@@ -213,6 +225,15 @@ const views = {
 
 /* ---------- Ereignisse nach dem Rendern ---------- */
 const after = {
+  settings() {
+    $("#sp").onclick = guard(async () => {
+      await api.updateParty({ name: $("#sn").value, color: $("#sc").value, logoFile: $("#sl").files[0] || null, removeLogo: !!$("#rl")?.checked });
+      G = await api.loadGame(); render();
+    });
+    $("#sus").onclick = async () => {
+      try { await api.updateUsername($("#su").value); G = await api.loadGame(); render(); } catch (e) { $("#err2").textContent = e.message; }
+    };
+  },
   parl() { bindVotes(); },
   home() {
     document.querySelectorAll(".opt[data-e]").forEach((b) => b.onclick = guard(async () => { await api.decide(b.dataset.e, Number(b.dataset.o)); G = await api.loadGame(); render(); }));
