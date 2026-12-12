@@ -16,7 +16,7 @@ button{font:inherit;cursor:pointer}
 .b{background:var(--ac);color:#fff;border:0;border-radius:14px;padding:11px 18px;font-weight:600}
 .b:hover{filter:brightness(1.12)}.b.g{background:rgba(255,255,255,.09)}.b:disabled{opacity:.4;cursor:default}
 :focus-visible{outline:2px solid #8fb0ff;outline-offset:2px}
-input,textarea{width:100%;background:rgba(8,26,43,.75);border:1px solid rgba(255,255,255,.12);border-radius:12px;color:var(--tx);padding:11px 13px;font:inherit;margin-bottom:12px}
+input,textarea,select{width:100%;background:rgba(8,26,43,.75);border:1px solid rgba(255,255,255,.12);border-radius:12px;color:var(--tx);padding:11px 13px;font:inherit;margin-bottom:12px}
 input[type=color]{height:44px;padding:4px}input[type=checkbox]{width:auto;margin:0}
 label{display:block;font-size:13px;color:var(--mu);margin-bottom:4px}
 .opt{display:block;width:100%;text-align:left;background:rgba(8,26,43,.6);border:1px solid rgba(255,255,255,.1);color:var(--tx);border-radius:14px;padding:11px 14px;margin-bottom:8px}

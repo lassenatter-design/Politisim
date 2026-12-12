@@ -13,7 +13,7 @@ const stats = (p) => (Array.isArray(p?.party_stats) ? p.party_stats[0] : p?.part
 
 let user = null, G = null, tab = "home", chan = "global", chatRows = [], mode = "login";
 let T = { step: "party", i: 0, ans: [], f: {}, file: null };
-let unsubChat = null, unsubTables = [], renderToken = 0;
+let coalBase = 0, unsubChat = null, unsubTables = [], renderToken = 0;
 
 const say = (m) => { const e = $("#err"); if (e) e.textContent = m; else alert(m); };
 const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { say(e.message || String(e)); } };
@@ -44,7 +44,7 @@ function subscribe() {
   unsubChat = api.subscribeChat((m) => {
     if (m.channel === chan && tab === "chat") { chatRows.push(m); drawChat(); }
   });
-  ["laws", "election_results", "coalitions"].forEach((t) => unsubTables.push(api.subscribeTable(t, () => { if (["parl", "laws", "coal"].includes(tab)) render(); })));
+  ["laws", "election_results", "coalitions", "coalition_invites"].forEach((t) => unsubTables.push(api.subscribeTable(t, () => { if (["parl", "laws", "coal"].includes(tab)) render(); })));
 }
 
 /* ---------- Login, Partei, Politiktest ---------- */
@@ -171,8 +171,15 @@ const views = {
     }
     if (e && mp.seats > 0) {
       const ai = G.parties.filter((p) => p.is_ai && p.seats > 0);
+      const inv = (await api.loadInvites()).filter((i) => i.election_id === e.id);
+      const humans = G.parties.filter((p) => !p.is_ai && p.id !== mp.id && p.seats > 0);
+      const accepted = humans.filter((h) => inv.some((i) => i.from_party_id === mp.id && i.to_party_id === h.id && i.status === "angenommen"));
+      coalBase = mp.seats + accepted.reduce((s, h) => s + h.seats, 0);
+      const incoming = inv.filter((i) => i.to_party_id === mp.id && i.status === "offen");
+      const incomingHtml = incoming.length ? `<h3>Einladungen an dich</h3>${incoming.map((i) => `<div class="row"><span class="n" style="width:auto;flex:1"><i class="dot" style="background:${pCol(i.from_party_id)}"></i> ${esc(pName(i.from_party_id))} lädt dich in eine Koalition ein</span><button class="b" data-ia="${i.id}">Annehmen</button><button class="b g" data-ir="${i.id}">Ablehnen</button></div>`).join("")}<p class="sm mu">Wenn du annimmst, wirst du Koalitionspartner. Kanzler wird, wer die Koalition bildet.</p>` : "";
+      const humanHtml = humans.length ? `<h3>Andere Spieler einladen</h3>${humans.map((h) => { const st = inv.find((i) => i.from_party_id === mp.id && i.to_party_id === h.id)?.status; return `<div class="row"><span class="n" style="width:auto;flex:1"><i class="dot" style="background:${h.color}"></i> ${esc(h.name)} · ${h.seats} Sitze ${st ? `<span class="pill ${st === "angenommen" ? "ok" : st === "abgelehnt" ? "no" : "go"}">${st}</span>` : ""}</span><button class="b g" data-inv="${h.id}">${st ? "Erneut einladen" : "Einladen"}</button></div>`; }).join("")}` : "";
       const items = ai.map((p) => { const d = dist(p, mp), w = d < 0.65 ? 2 : d < 1 ? 1 : 0; return `<label style="display:flex;gap:10px;align-items:center;color:var(--tx);font-size:15px;margin-bottom:10px"><input type="checkbox" class="cp" value="${p.id}" data-s="${p.seats}" data-w="${w}"> <i class="dot" style="background:${p.color}"></i> ${esc(p.name)} · ${p.seats} Sitze <span class="pill ${w === 2 ? "ok" : w === 1 ? "go" : "no"}">${w === 2 ? "bereit" : w === 1 ? "verhandelt" : "lehnt ab"}</span></label>`; }).join("");
-      return `<div class="card"><h2>Koalition bilden</h2><p class="mu">Du hast ${mp.seats} Sitze. Für eine Mehrheit brauchst du 226 Sitze. Gelingt das nicht, regierst du als Minderheitsregierung.</p>${items}<p id="sum" class="mu">Gesamt: ${mp.seats} Sitze</p><p id="err" class="err sm"></p><button class="b" id="fc">Koalition bilden und Kanzler werden</button></div>`;
+      return `<div class="card"><h2>Koalition bilden</h2><p class="mu">Du hast ${mp.seats} Sitze. Für eine Mehrheit brauchst du 226 Sitze. Gelingt das nicht, regierst du als Minderheitsregierung. Wer die Koalition bildet, wird Kanzler.</p>${incomingHtml}${humanHtml}<h3>KI-Parteien</h3>${items}<p id="sum" class="mu">Gesamt: ${coalBase} Sitze</p><p id="err" class="err sm"></p><button class="b" id="fc">Koalition bilden und Kanzler werden</button></div>`;
     }
     return '<div class="card"><h2>Koalition</h2><p class="mu">Deine Partei sitzt aktuell nicht im Bundestag. Neue Parteien ziehen bei der nächsten Wahl ein, wenn sie mindestens 5 % erreichen.</p></div>';
   },
@@ -182,11 +189,11 @@ const views = {
     const out = [];
     for (const d of ds) {
       const msgs = await api.loadDebateMessages(d.id);
-      out.push(`<div class="card"><h2>${d.is_special ? "Sonderdebatte" : "Debatte " + d.number}</h2>
-      <p class="sm mu">Zufallsthemen: ${d.random_topics.map(esc).join(", ") || "keine"}<br>Themen des Kanzlers: ${d.chancellor_topics.map(esc).join(", ") || "noch nicht gesetzt"}</p>
-      ${isChancellor() ? `<div style="display:flex;gap:8px"><input id="t1-${d.id}" placeholder="Kanzler-Thema 1" maxlength="60" value="${esc(d.chancellor_topics[0] || "")}"><input id="t2-${d.id}" placeholder="Kanzler-Thema 2" maxlength="60" value="${esc(d.chancellor_topics[1] || "")}"><button class="b g" data-ct="${d.id}" style="height:44px">Setzen</button></div>` : ""}
-      <div class="chat">${msgs.map((m) => `<div class="msg"><b style="color:${esc(m.parties?.color)}">${esc(m.parties?.name)}${m.is_ai ? " (KI)" : ""}</b> ${esc(m.body)}</div>`).join("") || '<span class="mu">Noch keine Beiträge.</span>'}</div>
-      <div style="display:flex;gap:8px"><input id="dm-${d.id}" maxlength="500" placeholder="Beitrag schreiben" style="margin:0"><button class="b" data-dm="${d.id}">Senden</button></div></div>`);
+      out.push(`<div class="card"><h2>${d.law_id ? "Gesetzesdebatte: " + esc(d.chancellor_topics[0] || "") : d.is_special ? "Sonderdebatte" : "Debatte " + d.number}</h2>
+      ${d.law_id ? '<p class="sm mu">Bis zur Abstimmung kannst du hier für oder gegen das Gesetz argumentieren. Überzeugende Beiträge können unentschlossene KI-Parteien umstimmen.</p>' : `<p class="sm mu">Zufallsthemen: ${d.random_topics.map(esc).join(", ") || "keine"}<br>Themen des Kanzlers: ${d.chancellor_topics.map(esc).join(", ") || "noch nicht gesetzt"}</p>`}
+      ${isChancellor() && !d.law_id ? `<div style="display:flex;gap:8px"><input id="t1-${d.id}" placeholder="Kanzler-Thema 1" maxlength="60" value="${esc(d.chancellor_topics[0] || "")}"><input id="t2-${d.id}" placeholder="Kanzler-Thema 2" maxlength="60" value="${esc(d.chancellor_topics[1] || "")}"><button class="b g" data-ct="${d.id}" style="height:44px">Setzen</button></div>` : ""}
+      <div class="chat">${msgs.map((m) => `<div class="msg"><b style="color:${esc(m.parties?.color)}">${esc(m.parties?.name)}${m.is_ai ? " (KI)" : ""}</b> ${m.stance ? `<span class="pill">${m.stance}</span> ` : ""}${esc(m.body)}</div>`).join("") || '<span class="mu">Noch keine Beiträge.</span>'}</div>
+      <div style="display:flex;gap:8px">${d.law_id ? `<select id="st-${d.id}" style="width:auto;margin:0"><option value="dafür">Dafür</option><option value="dagegen">Dagegen</option><option value="neutral">Neutral</option></select>` : ""}<input id="dm-${d.id}" maxlength="500" placeholder="Beitrag schreiben" style="margin:0"><button class="b" data-dm="${d.id}">Senden</button></div></div>`);
     }
     return '<p id="err" class="err sm"></p>' + out.join("");
   },
@@ -219,8 +226,11 @@ const after = {
   },
   coal() {
     const fc = $("#fc"), sd = $("#sd");
+    document.querySelectorAll("[data-inv]").forEach((b) => b.onclick = guard(async () => { await api.inviteParty(b.dataset.inv); render(); }));
+    document.querySelectorAll("[data-ia]").forEach((b) => b.onclick = guard(async () => { await api.answerInvite(b.dataset.ia, true); render(); }));
+    document.querySelectorAll("[data-ir]").forEach((b) => b.onclick = guard(async () => { await api.answerInvite(b.dataset.ir, false); render(); }));
     document.querySelectorAll(".cp").forEach((c) => c.onchange = () => {
-      const t = [...document.querySelectorAll(".cp:checked")].filter((x) => x.dataset.w !== "0").reduce((s, x) => s + Number(x.dataset.s), G.myParty.seats);
+      const t = [...document.querySelectorAll(".cp:checked")].filter((x) => x.dataset.w !== "0").reduce((s, x) => s + Number(x.dataset.s), coalBase);
       $("#sum").textContent = `Gesamt: ${t} Sitze${t >= 226 ? " (Mehrheit)" : " (keine Mehrheit)"}`;
     });
     if (fc) fc.onclick = guard(async () => { await api.formCoalition([...document.querySelectorAll(".cp:checked")].map((x) => x.value)); G = await api.loadGame(); render(); });
@@ -229,7 +239,7 @@ const after = {
   deb() {
     document.querySelectorAll("[data-dm]").forEach((b) => b.onclick = guard(async () => {
       const i = $("#dm-" + b.dataset.dm); if (!i.value.trim()) return;
-      await api.sendDebateMessage(b.dataset.dm, i.value); render(); setTimeout(() => { if (tab === "deb") render(); }, 4000);
+      const st = document.querySelector("#st-" + b.dataset.dm)?.value ?? null; await api.sendDebateMessage(b.dataset.dm, i.value, st); render(); setTimeout(() => { if (tab === "deb") render(); }, 4000);
     }));
     document.querySelectorAll("[data-ct]").forEach((b) => b.onclick = guard(async () => {
       const id = b.dataset.ct, t = [$("#t1-" + id).value.trim(), $("#t2-" + id).value.trim()].filter(Boolean);

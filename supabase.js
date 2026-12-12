@@ -151,11 +151,11 @@ export async function loadDebateMessages(debateId) {
   return unwrap(await client().from("debate_messages").select("*, parties(name,color)")
     .eq("debate_id", debateId).order("created_at").limit(200));
 }
-export async function sendDebateMessage(debateId, body) {
+export async function sendDebateMessage(debateId, body, stance = null) {
   const user = await currentUser();
   const profile = unwrap(await client().from("profiles").select("party_id").eq("id", user.id).single());
   unwrap(await client().from("debate_messages").insert({
-    debate_id: debateId, party_id: profile.party_id, profile_id: user.id, is_ai: false, body: body.trim(),
+    debate_id: debateId, party_id: profile.party_id, profile_id: user.id, is_ai: false, body: body.trim(), stance,
   }));
   aiReply({ kind: "debate", debateId, text: body.trim() }).catch(() => {});
 }
@@ -200,6 +200,13 @@ export async function aiReply(payload) {
   if (res.error) throw new Error(res.error.message);
   if (res.data && res.data.ok === false) throw new Error(res.data.error);
 }
+
+/* ---------- Koalitionen zwischen echten Spielern ---------- */
+export async function loadInvites() {
+  return unwrap(await client().from("coalition_invites").select("*").order("created_at", { ascending: false }).limit(50));
+}
+export async function inviteParty(partyId) { unwrap(await client().rpc("invite_party", { p_party_id: partyId })); }
+export async function answerInvite(inviteId, accept) { unwrap(await client().rpc("answer_invite", { p_invite_id: inviteId, p_accept: accept })); }
 
 /* ---------- Abstimmung im Bundestag ---------- */
 // vote: "ja" | "nein" | "enthaltung" – zählt mit allen Sitzen der eigenen Fraktion
