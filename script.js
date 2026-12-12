@@ -1,0 +1,268 @@
+// PolitikSim – script.js (Oberfläche, verbunden mit Supabase)
+import * as api from "./supabase.js";
+import { SUPABASE_URL, SUPABASE_ANON_KEY, TICK_FUNCTION } from "./config.js";
+import { renderParliament } from "./parliament.js";
+
+const DAY = 864e5;
+const TABS = { home: "Übersicht", parl: "Bundestag", laws: "Gesetze", coal: "Koalition", deb: "Debatten", chat: "Chat", stats: "Statistik" };
+const CHANNELS = [["global", "Globalchat"], ["party", "Parteichat"], ["coalition", "Koalitionschat"], ["bundestag", "Bundestagschat"]];
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const dist = (a, b) => api.DIMS.reduce((s, d) => s + Math.abs(Number(a[d]) - Number(b[d])), 0) / api.DIMS.length;
+const stats = (p) => (Array.isArray(p?.party_stats) ? p.party_stats[0] : p?.party_stats) ?? {};
+
+let user = null, G = null, tab = "home", chan = "global", chatRows = [], mode = "login";
+let T = { step: "party", i: 0, ans: [], f: {}, file: null };
+let unsubChat = null, unsubTables = [], renderToken = 0;
+
+const say = (m) => { const e = $("#err"); if (e) e.textContent = m; else alert(m); };
+const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { say(e.message || String(e)); } };
+
+/* ---------- Start ---------- */
+async function boot() {
+  const app = $("#app");
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+    app.innerHTML = '<div class="center card"><h2>Supabase ist noch nicht verbunden</h2><p class="mu">Trage in <b>config.js</b> die Project URL und den anon key aus Supabase (Project Settings, API) ein und lade die Seite neu.</p></div>';
+    return;
+  }
+  api.initSupabase(SUPABASE_URL, SUPABASE_ANON_KEY);
+  api.setFunctionName(TICK_FUNCTION);
+  user = await api.currentUser();
+  if (!user) return renderAuth();
+  await refresh();
+}
+
+async function refresh() {
+  G = await api.loadGame();
+  if (!G.myParty) return renderParty();
+  subscribe();
+  await render();
+}
+
+function subscribe() {
+  if (unsubChat) return;
+  unsubChat = api.subscribeChat((m) => {
+    if (m.channel === chan && tab === "chat") { chatRows.push(m); drawChat(); }
+  });
+  ["laws", "election_results", "coalitions"].forEach((t) => unsubTables.push(api.subscribeTable(t, () => { if (["parl", "laws", "coal"].includes(tab)) render(); })));
+}
+
+/* ---------- Login, Partei, Politiktest ---------- */
+function renderAuth() {
+  const su = mode === "signup";
+  $("#app").innerHTML = `<div class="center"><h1>PolitikSim</h1><p class="mu">Gründe eine Partei, gewinne Wahlen und werde Kanzler.</p><div class="card">
+  ${su ? '<label for="un">Benutzername</label><input id="un" autocomplete="username" maxlength="30">' : ""}
+  <label for="em">E-Mail</label><input id="em" type="email" autocomplete="email">
+  <label for="pw">Passwort (mindestens 8 Zeichen)</label><input id="pw" type="password" autocomplete="${su ? "new-password" : "current-password"}">
+  <p id="err" class="err sm"></p>
+  <button class="b" id="go">${su ? "Konto erstellen" : "Einloggen"}</button>
+  <button class="b g" id="sw" style="margin-left:8px">${su ? "Ich habe schon ein Konto" : "Neues Konto"}</button></div></div>`;
+  $("#sw").onclick = () => { mode = su ? "login" : "signup"; renderAuth(); };
+  $("#go").onclick = guard(async () => {
+    const email = $("#em").value.trim(), pw = $("#pw").value;
+    if (!/^\S+@\S+\.\S+$/.test(email)) throw new Error("Bitte eine gültige E-Mail-Adresse eingeben.");
+    if (pw.length < 8) throw new Error("Das Passwort braucht mindestens 8 Zeichen.");
+    if (su) {
+      const name = $("#un").value.trim();
+      if (name.length < 2) throw new Error("Bitte einen Benutzernamen mit mindestens 2 Zeichen eingeben.");
+      await api.signUp(email, pw, name);
+    }
+    await api.signIn(email, pw);
+    await boot();
+  });
+}
+
+function renderParty() {
+  const app = $("#app");
+  if (T.step === "party") {
+    app.innerHTML = `<div class="center"><h1>Partei gründen</h1><div class="card">
+    <label for="pn">Parteiname</label><input id="pn" maxlength="40" value="${esc(T.f.name || "")}">
+    <label for="pc">Parteifarbe</label><input id="pc" type="color" value="${T.f.color || "#2962FF"}">
+    <label for="lf">Parteilogo (optional, bis 150 KB)</label><input id="lf" type="file" accept="image/*">
+    <p id="err" class="err sm"></p><button class="b" id="nx">Weiter zum Politiktest</button></div></div>`;
+    $("#nx").onclick = guard(async () => {
+      const name = $("#pn").value.trim(), file = $("#lf").files[0] || null;
+      if (name.length < 2) throw new Error("Bitte einen Parteinamen mit mindestens 2 Zeichen eingeben.");
+      if (file && file.size > 150000) throw new Error("Das Logo darf höchstens 150 KB groß sein.");
+      T = { step: "test", i: 0, ans: [], f: { name, color: $("#pc").value }, file };
+      renderParty();
+    });
+    return;
+  }
+  const q = api.QUESTIONS[T.i];
+  app.innerHTML = `<div class="center"><p class="mu">Politiktest · Frage ${T.i + 1} von ${api.QUESTIONS.length}</p>
+  <div class="bar" style="margin-bottom:18px"><i style="width:${(T.i / api.QUESTIONS.length) * 100}%;background:#2962FF"></i></div>
+  <div class="card"><h2>${esc(q[0])}</h2>${api.ANSWERS.map((a, k) => `<button class="opt" data-k="${k}">${a[0]}</button>`).join("")}<p id="err" class="err sm"></p></div></div>`;
+  app.querySelectorAll(".opt").forEach((b) => b.onclick = guard(async () => {
+    T.ans.push(api.ANSWERS[Number(b.dataset.k)][1]); T.i++;
+    if (T.i < api.QUESTIONS.length) return renderParty();
+    await api.createParty({ name: T.f.name, color: T.f.color, logoFile: T.file, answers: T.ans });
+    T = { step: "party", i: 0, ans: [], f: {}, file: null };
+    await refresh();
+  }));
+}
+
+/* ---------- Gerüst ---------- */
+async function render() {
+  const token = ++renderToken, mp = G.myParty;
+  const head = `<div class="top">${mp.logo_url ? `<img class="logo" src="${esc(mp.logo_url)}" alt="">` : `<span class="logo" style="background:${mp.color}">${esc(mp.name[0].toUpperCase())}</span>`}
+  <div><b>${esc(mp.name)}</b><div class="sm mu">${esc(G.profile.username)}${isChancellor() ? " · Kanzler" : ""}</div></div><span class="sp"></span>
+  <span class="pill">Spieltag ${G.game.current_day}</span><button class="b g" id="lo">Abmelden</button></div>
+  <nav>${Object.entries(TABS).map(([k, n]) => `<button data-t="${k}" class="${k === tab ? "on" : ""}">${n}</button>`).join("")}</nav>`;
+  let body;
+  try { body = await views[tab](); } catch (e) { body = `<div class="card"><p class="err">${esc(e.message)}</p></div>`; }
+  if (token !== renderToken) return;
+  $("#app").innerHTML = head + body;
+  $("#lo").onclick = guard(async () => { await api.signOut(); location.reload(); });
+  document.querySelectorAll("nav button").forEach((b) => b.onclick = () => { tab = b.dataset.t; render(); });
+  after[tab]?.();
+}
+function voteHtml(l) {
+  if (l.status !== "Abstimmung") return "";
+  if (!(G.myParty.seats > 0)) return '<p class="sm mu">Deine Fraktion hat keine Sitze und kann nicht abstimmen.</p>';
+  const mine = (l.law_votes || []).find((v) => v.party_id === G.myParty.id)?.vote;
+  const b = (v, txt) => `<button class="opt${mine === v ? " sel" : ""}" style="display:inline-block;width:auto;margin-right:8px" data-vl="${l.id}" data-v="${v}">${txt}</button>`;
+  return `<div style="margin-top:8px">${b("ja", "Ja")}${b("nein", "Nein")}${b("enthaltung", "Enthaltung")}<p class="sm mu">${mine ? "Deine Fraktion hat abgestimmt. Du kannst die Stimme bis zur Auszählung ändern." : `Stimmst du nicht ab, zählt deine Fraktion bei der Auszählung nach ihrem Profil. Deine Stimme hat ${G.myParty.seats} Sitze.`}</p></div>`;
+}
+function bindVotes() {
+  document.querySelectorAll("[data-vl]").forEach((b) => b.onclick = guard(async () => { await api.castVote(b.dataset.vl, b.dataset.v); render(); }));
+}
+const isChancellor = () => !!G.coalition && G.coalition.chancellor_party_id === G.myParty.id;
+const pName = (id) => G.parties.find((p) => p.id === id)?.name ?? "Unbekannt";
+const pCol = (id) => G.parties.find((p) => p.id === id)?.color ?? "#888";
+const bars = (rows) => rows.map((r) => `<div class="row"><span class="n"><i class="dot" style="background:${pCol(r.party_id)}"></i> ${esc(pName(r.party_id))}</span><div class="bar"><i style="width:${Math.min(100, Number(r.share) * 220).toFixed(1)}%;background:${pCol(r.party_id)}"></i></div><span class="v">${(Number(r.share) * 100).toFixed(1)} %${r.seats !== undefined ? " · " + r.seats : ""}</span></div>`).join("");
+
+/* ---------- Ansichten ---------- */
+const views = {
+  async home() {
+    const g = G.game, evs = await api.loadTodayEvents(g.current_day);
+    const [dec, polls] = await Promise.all([api.loadMyDecisions(evs.map((e) => e.id)), api.loadPolls(g.current_day)]);
+    const chosen = Object.fromEntries(dec.map((d) => [d.event_id, d.option_index]));
+    const nextElection = g.next_election_day - g.current_day;
+    const ev = evs.length ? evs.map((e) => `<div class="card"><h3>${esc(e.title)}</h3><p class="mu">${esc(e.description)}</p>
+      ${e.options.map((o, i) => `<button class="opt${chosen[e.id] === i ? " sel" : ""}" data-e="${e.id}" data-o="${i}" ${e.id in chosen ? "disabled" : ""}>${esc(o.label)}</button>`).join("")}
+      ${e.id in chosen ? '<p class="sm mu">Entscheidung getroffen. Die Wirkung siehst du bei den Wählergruppen.</p>' : ""}</div>`).join("")
+      : '<div class="card"><p class="mu">Heute gibt es noch keine Ereignisse. Sie erscheinen mit dem nächsten Tageswechsel.</p></div>';
+    const ap = stats(G.myParty).approval || {};
+    const grp = G.groups.map((x) => { const v = Number(ap[String(x.id)] ?? 0.5); return `<div class="row"><span class="n">${esc(x.name)}</span><div class="bar"><i style="width:${(v * 100).toFixed(0)}%;background:${G.myParty.color}"></i></div><span class="v">${(v * 100).toFixed(0)} %</span></div>`; }).join("");
+    const gov = G.coalition ? `Regierung: ${G.coalition.party_ids.map((i) => esc(pName(i))).join(" + ")} · ${G.coalition.seats} Sitze${G.coalition.is_majority ? "" : " (Minderheitsregierung)"}` : "Keine Regierung gebildet. Koalitionen bildest du nach einer Wahl.";
+    return `<div class="card"><h2>Spieltag ${g.current_day}</h2><p class="mu">Nächster Tageswechsel in <b id="cd"></b>. Nächste Bundestagswahl in ${nextElection} Tag${nextElection === 1 ? "" : "en"}.</p><p>${gov}</p>${g.dev_mode ? '<p id="err" class="err sm"></p><button class="b g" id="dv">Tag vorspulen (Testmodus)</button>' : ""}</div>
+    <div class="grid">${ev}</div><div class="grid"><div class="card"><h2>Umfrage</h2>${polls.length ? bars([...polls].sort((a, b) => b.share - a.share)) : '<p class="mu">Noch keine Umfrage.</p>'}</div><div class="card"><h2>Zufriedenheit der Wählergruppen mit dir</h2>${grp}</div></div>`;
+  },
+  async parl() {
+    const e = G.elections[0];
+    const pending = (await api.loadLaws()).filter((l) => l.status === "Abstimmung");
+    const res = e ? [...e.election_results].sort((a, b) => b.vote_share - a.vote_share).map((r) => ({ party_id: r.party_id, share: r.vote_share, seats: r.seats })) : [];
+    return `<div class="card"><h2>Bundestag</h2>${renderParliament(G.parties)}</div>
+    <div class="card"><h2>${e ? `Ergebnis der Wahl an Spieltag ${e.day_number}` : "Noch keine Wahl"}</h2>${bars(res)}<p class="sm mu">Stimmen: 40 % Entscheidungen, 25 % Ideologie, 15 % Debatten, 10 % Gesetzeserfolge, 10 % Zufall. Sitze nach Sainte-Laguë mit 5-%-Hürde.</p></div>
+    <div class="card"><h2>Abstimmungen im Bundestag</h2>${pending.length ? pending.map((l) => `<div style="margin-bottom:14px"><b>${esc(l.title)}</b><p class="mu sm" style="margin:0">${esc(l.description)} · Antrag von ${esc(pName(l.author_party_id))}</p>${voteHtml(l)}</div>`).join("") : '<p class="mu">Gerade steht keine Abstimmung an. Gesetze kommen zwei Spieltage nach dem Antrag zur Abstimmung und werden einen Tag später ausgezählt.</p>'}<p id="err" class="err sm"></p></div>`;
+  },
+  async laws() {
+    const laws = await api.loadLaws();
+    const cls = (s) => (s === "Angenommen" ? "ok" : s === "Abgelehnt" ? "no" : s === "Abstimmung" ? "go" : "");
+    const list = laws.length ? laws.map((l) => `<div class="card" style="margin-bottom:10px"><div class="top" style="margin:0"><b>${esc(l.title)}</b><span class="sp"></span><span class="pill ${cls(l.status)}">${l.status}</span></div><p class="mu sm">${esc(l.description)}</p><p class="sm">Antrag von <b>${esc(pName(l.author_party_id))}</b> an Spieltag ${l.proposed_day}${l.yes_seats != null ? ` · Ja ${l.yes_seats} / Nein ${l.no_seats}` : ""}</p>${voteHtml(l)}</div>`).join("") : '<p class="mu">Noch keine Gesetzesanträge. Stelle den ersten Antrag.</p>';
+    return `<div class="grid"><div class="card"><h2>Gesetzesantrag stellen</h2><label for="ln">Gesetzesname</label><input id="ln" maxlength="80"><label for="ld">Beschreibung (mindestens 10 Zeichen)</label><textarea id="ld" rows="4" maxlength="500"></textarea><p id="err" class="err sm"></p><button class="b" id="pl">Antrag einbringen</button><p class="sm mu" style="margin-top:12px">Ablauf: Entwurf, Debatte, Abstimmung, dann Annahme oder Ablehnung. Es entscheidet die einfache Mehrheit der Sitze.</p></div><div><h2>Gesetze</h2>${list}</div></div>`;
+  },
+  async coal() {
+    const e = G.elections[0], mp = G.myParty;
+    if (G.coalition) {
+      return `<div class="card"><h2>${isChancellor() ? "Kanzleramt" : "Regierung"}</h2><p>Kanzler ist <b>${esc(pName(G.coalition.chancellor_party_id))}</b>. Koalition: <b>${G.coalition.party_ids.map((i) => esc(pName(i))).join(", ")}</b> mit ${G.coalition.seats} Sitzen${G.coalition.is_majority ? " (Mehrheit)" : " (Minderheitsregierung)"}. Regierung seit Spieltag ${G.coalition.formed_day}.</p>
+      ${isChancellor() ? '<p id="err" class="err sm"></p><button class="b" id="sd">Sonderdebatte ausrufen</button><p class="sm mu" style="margin-top:8px">Alle 3 Tage möglich. Ein Kanzler kann nur ein echter Spieler sein.</p>' : ""}</div>`;
+    }
+    if (e && mp.seats > 0) {
+      const ai = G.parties.filter((p) => p.is_ai && p.seats > 0);
+      const items = ai.map((p) => { const d = dist(p, mp), w = d < 0.65 ? 2 : d < 1 ? 1 : 0; return `<label style="display:flex;gap:10px;align-items:center;color:var(--tx);font-size:15px;margin-bottom:10px"><input type="checkbox" class="cp" value="${p.id}" data-s="${p.seats}" data-w="${w}"> <i class="dot" style="background:${p.color}"></i> ${esc(p.name)} · ${p.seats} Sitze <span class="pill ${w === 2 ? "ok" : w === 1 ? "go" : "no"}">${w === 2 ? "bereit" : w === 1 ? "verhandelt" : "lehnt ab"}</span></label>`; }).join("");
+      return `<div class="card"><h2>Koalition bilden</h2><p class="mu">Du hast ${mp.seats} Sitze. Für eine Mehrheit brauchst du 226 Sitze. Gelingt das nicht, regierst du als Minderheitsregierung.</p>${items}<p id="sum" class="mu">Gesamt: ${mp.seats} Sitze</p><p id="err" class="err sm"></p><button class="b" id="fc">Koalition bilden und Kanzler werden</button></div>`;
+    }
+    return '<div class="card"><h2>Koalition</h2><p class="mu">Deine Partei sitzt aktuell nicht im Bundestag. Neue Parteien ziehen bei der nächsten Wahl ein, wenn sie mindestens 5 % erreichen.</p></div>';
+  },
+  async deb() {
+    const ds = await api.loadOpenDebates();
+    if (!ds.length) return '<div class="card"><h2>Debatten</h2><p class="mu">Gerade ist keine Debatte offen. Pro Legislatur gibt es mindestens 6 Debatten.</p></div>';
+    const out = [];
+    for (const d of ds) {
+      const msgs = await api.loadDebateMessages(d.id);
+      out.push(`<div class="card"><h2>${d.is_special ? "Sonderdebatte" : "Debatte " + d.number}</h2>
+      <p class="sm mu">Zufallsthemen: ${d.random_topics.map(esc).join(", ") || "keine"}<br>Themen des Kanzlers: ${d.chancellor_topics.map(esc).join(", ") || "noch nicht gesetzt"}</p>
+      ${isChancellor() ? `<div style="display:flex;gap:8px"><input id="t1-${d.id}" placeholder="Kanzler-Thema 1" maxlength="60" value="${esc(d.chancellor_topics[0] || "")}"><input id="t2-${d.id}" placeholder="Kanzler-Thema 2" maxlength="60" value="${esc(d.chancellor_topics[1] || "")}"><button class="b g" data-ct="${d.id}" style="height:44px">Setzen</button></div>` : ""}
+      <div class="chat">${msgs.map((m) => `<div class="msg"><b style="color:${esc(m.parties?.color)}">${esc(m.parties?.name)}${m.is_ai ? " (KI)" : ""}</b> ${esc(m.body)}</div>`).join("") || '<span class="mu">Noch keine Beiträge.</span>'}</div>
+      <div style="display:flex;gap:8px"><input id="dm-${d.id}" maxlength="500" placeholder="Beitrag schreiben" style="margin:0"><button class="b" data-dm="${d.id}">Senden</button></div></div>`);
+    }
+    return '<p id="err" class="err sm"></p>' + out.join("");
+  },
+  async chat() {
+    const tabs = CHANNELS.filter((c) => c[0] !== "coalition" || G.coalition).map((c) => `<button data-c="${c[0]}" class="${c[0] === chan ? "on" : ""}">${c[1]}</button>`).join("");
+    return `<div class="card"><h2>Chat</h2><div class="tabs">${tabs}</div><div class="chat" id="cl"></div><p id="err" class="err sm"></p><div style="display:flex;gap:8px"><input id="ci" maxlength="300" placeholder="Nachricht schreiben" style="margin:0"><button class="b" id="cs">Senden</button></div></div>`;
+  },
+  async stats() {
+    const s = stats(G.myParty);
+    const hist = G.elections.map((e) => `<div class="row"><span class="n">Tag ${e.day_number}</span><span>${[...e.election_results].sort((a, b) => b.vote_share - a.vote_share).slice(0, 3).map((r) => `${esc(pName(r.party_id))} ${(r.vote_share * 100).toFixed(0)} %`).join(" · ")}</span></div>`).join("");
+    const prof = api.DIMS.map((d, i) => { const v = Number(G.myParty[d]); return `<div class="row"><span class="n">${api.DIM_NAMES[i]}</span><div class="bar"><i style="margin-left:${v < 0 ? 50 + v * 50 : 50}%;width:${Math.abs(v) * 50}%;background:${G.myParty.color}"></i></div><span class="v">${(v * 100).toFixed(0)}</span></div>`; }).join("");
+    return `<div class="card"><h2>Statistiken von ${esc(G.myParty.name)}</h2><div class="st"><div><b>${s.elections_won ?? 0}</b>Gewonnene Wahlen</div><div><b>${s.chancellorships ?? 0}</b>Kanzlerschaften</div><div><b>${s.laws_passed ?? 0}</b>Gesetze</div><div><b>${(Number(s.best_share ?? 0) * 100).toFixed(1)} %</b>Höchste Zustimmung</div><div><b>${s.longest_gov_days ?? 0} Tage</b>Längste Regierungszeit</div></div></div>
+    <div class="card"><h2>Wahlhistorie</h2>${hist || '<p class="mu">Noch keine Wahl.</p>'}</div>
+    <div class="card"><h2>Dein politisches Profil</h2>${prof}<p class="sm mu">Skala von −100 bis +100. Wirtschaft: positiv = marktliberal. Gesellschaft: positiv = konservativ. Europa: positiv = pro EU. Migration: positiv = restriktiv. Klima: positiv = ambitioniert. Sicherheit: positiv = starker Staat.</p></div>`;
+  },
+};
+
+/* ---------- Ereignisse nach dem Rendern ---------- */
+const after = {
+  parl() { bindVotes(); },
+  home() {
+    document.querySelectorAll(".opt[data-e]").forEach((b) => b.onclick = guard(async () => { await api.decide(b.dataset.e, Number(b.dataset.o)); G = await api.loadGame(); render(); }));
+    const dv = $("#dv");
+    if (dv) dv.onclick = guard(async () => { dv.disabled = true; dv.textContent = "Wird vorgespult …"; await api.devAdvance(1, TICK_FUNCTION); G = await api.loadGame(); render(); });
+    clock();
+  },
+  laws() {
+    $("#pl").onclick = guard(async () => { await api.proposeLaw($("#ln").value, $("#ld").value); render(); });
+    bindVotes();
+  },
+  coal() {
+    const fc = $("#fc"), sd = $("#sd");
+    document.querySelectorAll(".cp").forEach((c) => c.onchange = () => {
+      const t = [...document.querySelectorAll(".cp:checked")].filter((x) => x.dataset.w !== "0").reduce((s, x) => s + Number(x.dataset.s), G.myParty.seats);
+      $("#sum").textContent = `Gesamt: ${t} Sitze${t >= 226 ? " (Mehrheit)" : " (keine Mehrheit)"}`;
+    });
+    if (fc) fc.onclick = guard(async () => { await api.formCoalition([...document.querySelectorAll(".cp:checked")].map((x) => x.value)); G = await api.loadGame(); render(); });
+    if (sd) sd.onclick = guard(async () => { await api.startSpecialDebate(); tab = "deb"; render(); });
+  },
+  deb() {
+    document.querySelectorAll("[data-dm]").forEach((b) => b.onclick = guard(async () => {
+      const i = $("#dm-" + b.dataset.dm); if (!i.value.trim()) return;
+      await api.sendDebateMessage(b.dataset.dm, i.value); render(); setTimeout(() => { if (tab === "deb") render(); }, 4000);
+    }));
+    document.querySelectorAll("[data-ct]").forEach((b) => b.onclick = guard(async () => {
+      const id = b.dataset.ct, t = [$("#t1-" + id).value.trim(), $("#t2-" + id).value.trim()].filter(Boolean);
+      await api.setChancellorTopics(id, t); render();
+    }));
+  },
+  chat() {
+    document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => { chan = b.dataset.c; render(); });
+    const send = guard(async () => {
+      const i = $("#ci"), t = i.value.trim(); if (!t) return;
+      await api.sendChat(chan, t, { partyId: G.myParty.id, coalitionId: G.coalition?.id ?? null, authorName: `${G.profile.username} (${G.myParty.name})` });
+      i.value = "";
+    });
+    $("#cs").onclick = send; $("#ci").onkeydown = (e) => { if (e.key === "Enter") send(); };
+    api.loadChat(chan, { partyId: G.myParty.id, coalitionId: G.coalition?.id ?? null }).then((r) => { chatRows = r; drawChat(); }).catch((e) => say(e.message));
+  },
+};
+function drawChat() {
+  const c = $("#cl"); if (!c) return;
+  c.innerHTML = chatRows.map((m) => `<div class="msg"><b${m.is_ai ? "" : ""}>${esc(m.author_name)}</b> ${esc(m.body)}</div>`).join("") || '<span class="mu">Noch keine Nachrichten.</span>';
+  c.scrollTop = c.scrollHeight;
+}
+function clock() {
+  const el = $("#cd"); if (!el || !G) return;
+  const s = Math.max(0, Math.floor((new Date(G.game.started_at).getTime() + G.game.current_day * DAY - Date.now()) / 1000));
+  el.textContent = `${String(Math.floor(s / 3600)).padStart(2, "0")}:${String(Math.floor(s / 60) % 60).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+setInterval(clock, 1000);
+// Neuen Spieltag erkennen
+setInterval(guard(async () => {
+  if (!G || !G.myParty) return;
+  const fresh = await api.loadGame();
+  if (fresh.game.current_day !== G.game.current_day) { G = fresh; render(); }
+}), 60000);
+
+boot().catch((e) => { $("#app").innerHTML = `<div class="center card"><h2>Fehler beim Start</h2><p class="err">${esc(e.message)}</p></div>`; });
