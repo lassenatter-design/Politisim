@@ -236,6 +236,26 @@ export async function updateUsername(username) {
   if (error) throw new Error(/duplicate|unique/i.test(error.message) ? "Dieser Benutzername ist schon vergeben." : error.message);
 }
 
+/* ---------- Haushalt und Wahlkampf ---------- */
+export async function loadBudget() {
+  const [b, h] = await Promise.all([
+    client().from("state_budget").select("*").eq("id", 1).maybeSingle(),
+    client().from("budget_history").select("*").order("day_number", { ascending: false }).limit(8),
+  ]);
+  return { budget: unwrap(b), history: unwrap(h) };
+}
+// items: { soziales, gesundheit, bildung, verteidigung, infrastruktur, klima, verwaltung } in Mrd. €, taxRate in % des BIP
+export async function proposeBudget(items, taxRate, description) {
+  unwrap(await client().rpc("propose_budget", { p_items: items, p_tax: taxRate, p_desc: description }));
+}
+export async function loadCampaignToday(day) {
+  return unwrap(await client().from("campaign_actions").select("*").eq("day_number", day));
+}
+// action: "plakate" | "kundgebung" | "talkshow" | "social" | "haustuer"; groupId nur für gezielte Aktionen
+export async function campaignAction(action, groupId = null) {
+  unwrap(await client().rpc("campaign_action", { p_action: action, p_group: groupId }));
+}
+
 /* ---------- Koalitionen zwischen echten Spielern ---------- */
 export async function loadInvites() {
   return unwrap(await client().from("coalition_invites").select("*").order("created_at", { ascending: false }).limit(50));

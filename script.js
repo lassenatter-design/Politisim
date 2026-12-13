@@ -4,7 +4,27 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, TICK_FUNCTION } from "./config.js";
 import { renderParliament } from "./parliament.js";
 
 const DAY = 864e5;
-const TABS = { home: "Übersicht", parl: "Bundestag", laws: "Gesetze", coal: "Koalition", deb: "Debatten", chat: "Chat", stats: "Statistik", settings: "Einstellungen" };
+const GROUP = { home: "start", news: "start", party: "party", settings: "party", parl: "politics", laws: "politics", coal: "politics", deb: "politics", chat: "politics", budget: "politics", campaign: "politics", stats: "stats", more: "more" };
+const BACK = { news: "home", settings: "more" };
+const SEG = [["parl", "Bundestag"], ["laws", "Gesetze"], ["budget", "Haushalt"], ["campaign", "Wahlkampf"], ["coal", "Koalition"], ["deb", "Debatten"], ["chat", "Chat"]];
+const TABBAR = [["start", "Start"], ["party", "Partei"], ["politics", "Politik"], ["stats", "Statistiken"], ["more", "Mehr"]];
+const PATHS = {
+  start: '<path d="M4 11l8-7 8 7v9H4z"/><path d="M10 20v-6h4v6"/>',
+  party: '<circle cx="9" cy="8" r="3"/><circle cx="17" cy="9" r="2.4"/><path d="M3 19a6 6 0 0 1 12 0M15 15a4.5 4.5 0 0 1 6 4"/>',
+  politics: '<path d="M3 9l9-5 9 5M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 21h18"/>',
+  stats: '<path d="M5 20v-7M12 20V4M19 20v-10"/>',
+  more: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
+  bell: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0"/>',
+  user: '<circle cx="12" cy="9" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>',
+  chev: '<path d="M9 6l6 6-6 6"/>',
+  play: '<path d="M8 5v14l11-7z" style="fill:currentColor"/>',
+  plus: '<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 8v8M8 12h8"/>',
+  news: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',
+  chat: '<path d="M4 5h16v11H9l-5 4z"/>',
+};
+const ICON = Object.fromEntries(Object.entries(PATHS).map(([k, v]) => [k, `<svg viewBox="0 0 24 24" aria-hidden="true">${v}</svg>`]));
+const DOME = '<svg class="dome" viewBox="0 0 220 130" aria-hidden="true"><g fill="none" stroke="#a9c1f0" stroke-width="2.5" stroke-linecap="round"><path d="M30 120V78h160v42M60 78a50 50 0 0 1 100 0M110 28V12M110 12l16 5-16 5"/><path d="M52 78v42M78 78v42M104 78v42M130 78v42M156 78v42M12 120h196"/></g></svg>';
+let openCount = 0, lastPol = "parl";
 const CHANNELS = [["global", "Globalchat"], ["party", "Parteichat"], ["coalition", "Koalitionschat"], ["bundestag", "Bundestagschat"]];
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -104,19 +124,27 @@ function renderParty() {
 
 /* ---------- Gerüst ---------- */
 async function render() {
-  const token = ++renderToken, mp = G.myParty;
-  const head = `<div class="top">${mp.logo_url ? `<img class="logo" src="${esc(mp.logo_url)}" alt="">` : `<span class="logo" style="background:${mp.color}">${esc(mp.name[0].toUpperCase())}</span>`}
-  <div><b>${esc(mp.name)}</b><div class="sm mu">${esc(G.profile.username)}${isChancellor() ? " · Kanzler" : ""}</div></div><span class="sp"></span>
-  <span class="pill">Spieltag ${G.game.current_day}</span><button class="b g" id="lo">Abmelden</button></div>
-  <nav>${Object.entries(TABS).map(([k, n]) => `<button data-t="${k}" class="${k === tab ? "on" : ""}">${n}</button>`).join("")}</nav>`;
+  const token = ++renderToken, mp = G.myParty, grp = GROUP[tab] || "start";
+  if (grp === "politics") lastPol = tab;
+  const day = G.game.current_day, leg = Math.floor((day - 1) / 10) + 1;
+  const date = new Date(2030, 0, day).toLocaleDateString("de-DE", { day: "numeric", month: "long", year: "numeric" });
   let body;
   try { body = await views[tab](); } catch (e) { body = `<div class="card"><p class="err">${esc(e.message)}</p></div>`; }
   if (token !== renderToken) return;
-  $("#app").innerHTML = head + body;
-  $("#lo").onclick = guard(async () => { await api.signOut(); location.reload(); });
-  document.querySelectorAll("nav button").forEach((b) => b.onclick = () => { tab = b.dataset.t; render(); });
+  const head = `<header class="appbar"><div><div class="brand">POLITIKSIM<i class="stripe"></i></div><div class="sm mu">${date} · Legislaturperiode ${leg}</div></div><span class="sp"></span>
+  <button class="ib" data-go="news" aria-label="Nachrichten">${ICON.bell}${openCount > 0 ? `<span class="badge">${openCount}</span>` : ""}</button>
+  <button class="ib" data-go="more" aria-label="Mehr">${ICON.user}</button></header>`;
+  const sub = grp === "politics" ? `<div class="seg">${SEG.map(([k, n]) => `<button data-go="${k}" class="${k === tab ? "on" : ""}">${n}</button>`).join("")}</div>`
+    : BACK[tab] ? `<button class="back" data-go="${BACK[tab]}">‹ Zurück</button>` : "";
+  const bar = `<nav class="tabbar"><div>${TABBAR.map(([k, n]) => `<button data-g="${k}" class="${k === grp ? "on" : ""}">${ICON[k]}<span>${n}</span></button>`).join("")}</div></nav>`;
+  $("#app").innerHTML = head + sub + body + bar;
+  document.querySelectorAll("[data-go]").forEach((el) => el.onclick = () => { tab = el.dataset.go; render(); window.scrollTo(0, 0); });
+  document.querySelectorAll("[data-g]").forEach((b) => b.onclick = () => { const k = b.dataset.g; tab = k === "start" ? "home" : k === "politics" ? lastPol : k; render(); window.scrollTo(0, 0); });
   after[tab]?.();
 }
+const rcard = (go, icon, title, sub, extra = "", iconStyle = "") => `<button class="rc" data-go="${go}"><span class="ic" style="${iconStyle}">${icon}</span><span><b>${title}</b><span class="sm mu">${sub}</span></span>${extra}<span class="ch">${ICON.chev}</span></button>`;
+const badge = (n) => (n > 0 ? `<span class="badge">${n} offen</span>` : "");
+const mark = (p) => (p.logo_url ? `<img class="logo" src="${esc(p.logo_url)}" alt="" style="width:44px;height:44px">` : esc(p.name[0].toUpperCase()));
 function voteHtml(l) {
   if (l.status !== "Abstimmung") return "";
   if (!(G.myParty.seats > 0)) return '<p class="sm mu">Deine Fraktion hat keine Sitze und kann nicht abstimmen.</p>';
@@ -134,7 +162,79 @@ const bars = (rows) => rows.map((r) => `<div class="row"><span class="n"><i clas
 
 /* ---------- Ansichten ---------- */
 const views = {
+  async campaign() {
+    const g = G.game, mp = G.myParty, acts = await api.loadCampaignToday(g.current_day);
+    const s = stats(mp), funds = Number(s.funds ?? 100), left = Math.max(0, 3 - acts.length), ap = s.approval || {};
+    const phase = (g.current_day - 1) % 10 >= 7, next = 10 - ((g.current_day - 1) % 10);
+    const A = [["plakate", "Plakatkampagne", "Alle Wählergruppen +3 %", 10, false], ["kundgebung", "Großkundgebung", "Alle Wählergruppen +5 %", 25, false], ["talkshow", "Talkshow-Auftritt", "Eine Gruppe +7 %", 15, true], ["social", "Social-Media-Kampagne", "Eine Gruppe +6 %", 12, true], ["haustuer", "Haustürwahlkampf", "Eine Gruppe +4 %", 6, true]];
+    const opts = G.groups.map((x) => `<option value="${x.id}">${esc(x.name)} (${(Number(ap[String(x.id)] ?? 0.5) * 100).toFixed(0)} %)</option>`).join("");
+    return `<div class="card"><h2>Wahlkampf</h2><div class="st"><div><b>${funds.toFixed(0)} Mio. €</b>Parteikasse</div><div><b>${left}/3</b>Aktionen heute</div><div><b>${next}</b>Tage bis zur Wahl</div></div>
+    <p class="sm mu" style="margin-top:12px">${phase ? "Wahlkampfphase: Alle Aktionen wirken 1,5-fach. " : "In den letzten 3 Tagen vor der Wahl wirken Aktionen 1,5-fach. "}Jeden Spieltag kommen 10 Mio. € plus 0,05 Mio. € je Sitz in die Kasse. Die Zufriedenheit fällt täglich etwas zur Mitte zurück, deshalb lohnt sich Wahlkampf regelmäßig. Auch die KI-Parteien führen Wahlkampf.</p>
+    <label for="cg">Zielgruppe für gezielte Aktionen</label><select id="cg">${opts}</select><p id="err" class="err sm"></p></div>
+    ${A.map(([k, n, d, c, one]) => `<button class="rc" data-ca="${k}" data-one="${one ? 1 : 0}" ${left === 0 || funds < c ? "disabled" : ""}><span class="ic">${ICON.plus}</span><span><b>${n}</b><span class="sm mu">${d} · ${c} Mio. €</span></span></button>`).join("")}`;
+  },
+  async budget() {
+    const { budget: b, history } = await api.loadBudget();
+    if (!b) return '<div class="card"><p class="err">Der Staatshaushalt ist noch nicht eingerichtet. Führe database_v3.sql im SQL Editor aus.</p></div>';
+    const NAMES = { soziales: "Soziales und Rente", gesundheit: "Gesundheit", bildung: "Bildung", verteidigung: "Verteidigung", infrastruktur: "Infrastruktur", klima: "Klima und Umwelt", verwaltung: "Verwaltung" };
+    const items = b.items, keys = Object.keys(NAMES).filter((k) => k in items);
+    const gdp = Number(b.gdp), ratio = Number(b.debt) / gdp, saldo = Number(b.revenue) - Number(b.spend), mx = Math.max(...keys.map((k) => Number(items[k])));
+    const laws = await api.loadLaws();
+    const open = laws.find((l) => l.kind === "haushalt" && ["Entwurf", "Debatte", "Abstimmung"].includes(l.status));
+    const f = (x, d = 0) => Number(x).toLocaleString("de-DE", { maximumFractionDigits: d });
+    const bars = keys.map((k) => `<div class="row"><span class="n" style="width:130px">${NAMES[k]}</span><div class="bar"><i style="width:${(Number(items[k]) / mx) * 100}%;background:#2962FF"></i></div><span class="v">${f(items[k])} Mrd.</span></div>`).join("");
+    const hist = history.map((h) => `<div class="row"><span class="n" style="width:60px">Tag ${h.day_number}</span><span class="sm">Saldo ${f(Number(h.revenue) - Number(h.spend))} Mrd. · Schulden ${f((Number(h.debt) / Number(h.gdp)) * 100)} % BIP · Wachstum ${f(Number(h.growth) * 100, 1)} %</span></div>`).join("");
+    const form = isChancellor()
+      ? (open ? `<div class="card"><h3>Haushaltsentwurf läuft</h3><p class="sm mu">${esc(open.title)}: ${open.status}. Beraten und abgestimmt wird wie bei jedem Gesetz.</p></div>`
+        : `<div class="card"><h2>Haushaltsentwurf einbringen</h2><label for="bt">Steuerquote in % des BIP (15 bis 40)</label><input id="bt" type="number" step="0.5" min="15" max="40" value="${b.tax_rate}">${keys.map((k) => `<label for="bi-${k}">${NAMES[k]} in Mrd. € (höchstens ±50 %)</label><input class="bi" data-k="${k}" id="bi-${k}" type="number" step="1" min="1" value="${Math.round(items[k])}">`).join("")}<p id="err" class="err sm"></p><button class="b" id="bp">Entwurf einbringen</button></div>`)
+      : '<div class="card"><p class="sm mu">Nur der Kanzler bringt einen Haushaltsentwurf ein. Er wird wie ein Gesetz beraten und im Bundestag abgestimmt.</p></div>';
+    return `<div class="card"><h2>Staatshaushalt</h2><div class="st"><div><b>${f(gdp)} Mrd. €</b>Wirtschaftsleistung</div><div><b>${f(b.tax_rate, 1)} %</b>Steuerquote</div><div><b>${f(saldo)} Mrd. €</b>Saldo letzter Abschluss</div><div><b>${f(ratio * 100)} %</b>Schuldenquote</div><div><b>${f(Number(b.growth) * 100, 1)} %</b>Wachstum</div></div>
+    <p class="sm mu" style="margin-top:12px">Jeder Spieltag ist ein Haushaltsjahr. Die Regierung wird für Wachstum und ausgeglichene Haushalte belohnt, die Opposition profitiert von schlechten Zahlen. Schulden über 85 % der Wirtschaftsleistung lösen Schuldenkrisen aus.</p></div>
+    <div class="card"><h3>Ausgaben</h3>${bars}</div>${form}<div class="card"><h3>Entwicklung</h3>${hist || '<p class="mu sm">Noch keine Abschlüsse.</p>'}</div>`;
+  },
   async home() {
+    const g = G.game, mp = G.myParty;
+    const evs = await api.loadTodayEvents(g.current_day);
+    const [dec, laws, polls, acts] = await Promise.all([api.loadMyDecisions(evs.map((e) => e.id)), api.loadLaws(), api.loadPolls(g.current_day), api.loadCampaignToday(g.current_day).catch(() => [])]);
+    openCount = evs.length - dec.length;
+    const votes = mp.seats > 0 ? laws.filter((l) => l.status === "Abstimmung" && !(l.law_votes || []).some((v) => v.party_id === mp.id)).length : 0;
+    const leg = Math.floor((g.current_day - 1) / 10) + 1, mine = polls.find((p) => p.party_id === mp.id);
+    const nextElection = g.next_election_day - g.current_day;
+    const gov = G.coalition ? "Regierung: " + G.coalition.party_ids.map((i) => esc(pName(i))).join(", ") : "Keine Regierung gebildet";
+    const phase = (g.current_day - 1) % 10 >= 7;
+    const openBudget = laws.some((l) => l.kind === "haushalt" && ["Entwurf", "Debatte", "Abstimmung"].includes(l.status));
+    const tk = (done, label, prog, go) => `<button class="rc" data-go="${go}" style="margin-bottom:8px;padding:10px 14px"><span class="ic" style="width:34px;height:34px;${done ? "background:#0f5132" : ""}">${done ? "✓" : "○"}</span><span><b style="font-size:15px">${label}</b></span><span class="ch" style="font-size:13px">${prog}</span></button>`;
+    const tasksHtml = `<div class="sech">Aufgaben heute</div>${tk(evs.length > 0 && openCount === 0, "Entscheidungen treffen", `${dec.length}/${evs.length}`, "news")}${tk(acts.length > 0, "Wahlkampf führen", `${acts.length}/3`, "campaign")}${votes > 0 ? tk(false, "Im Bundestag abstimmen", `${votes} offen`, "parl") : ""}${isChancellor() && !openBudget ? tk(false, "Haushalt einbringen", "optional", "budget") : ""}<p class="sm mu">${phase ? "Wahlkampfphase: Aktionen wirken 1,5-fach. " : ""}Unbeantwortete Entscheidungen zählen am Tagesende als „Nichts tun“.</p>`;
+    return `<div class="hero">${DOME}<p class="sm mu" style="margin:0">Willkommen zurück,</p><h1>${esc(G.profile.username)}</h1><p class="mu">Am Spieltag ${g.current_day} steht Deutschland vor neuen Herausforderungen. Führe deine Partei an die Spitze.</p></div>
+    <button class="resume" style="--pc:${mp.color}" data-go="news"><span class="ic">${ICON.play}</span><span><b>Spiel fortsetzen</b><span class="sm">${esc(mp.name)} – Legislaturperiode ${leg}</span></span>${badge(openCount)}<span class="ch">${ICON.chev}</span></button>
+    ${tasksHtml}
+    <div class="tiles"><button class="tile" data-go="laws">${ICON.plus}<b>Gesetz einbringen</b><span class="sm mu">Antrag stellen</span></button><button class="tile" data-go="stats">${ICON.stats}<b>Statistiken</b><span class="sm mu">Entwicklung &amp; Übersicht</span></button></div>
+    <div class="sech">Deine Partei</div>
+    ${rcard("party", mark(mp), esc(mp.name), `${mp.seats} Sitze${mine ? ` · ${(mine.share * 100).toFixed(1)} % Umfrage` : ""}`, "", `background:${mp.color}`)}
+    <div class="sech">Aktuelle Lage</div>
+    ${rcard("news", ICON.news, "Nachrichten", "Wichtige Ereignisse und Entwicklungen", badge(openCount))}
+    ${rcard("parl", ICON.politics, "Bundestag", "Abstimmungen und Sitzverteilung", badge(votes))}
+    ${rcard("coal", ICON.party, "Regierung", gov)}
+    <p class="sm mu">Nächster Tageswechsel in <b id="cd"></b>. Nächste Bundestagswahl in ${nextElection} Tag${nextElection === 1 ? "" : "en"}.</p>
+    ${g.dev_mode ? '<p id="err" class="err sm"></p><button class="b g" id="dv">Tag vorspulen (Testmodus)</button>' : ""}`;
+  },
+  async party() {
+    const m = G.myParty, s = stats(m), ap = s.approval || {};
+    const prof = api.DIMS.map((d, i) => { const v = Number(m[d]); return `<div class="row"><span class="n">${api.DIM_NAMES[i]}</span><div class="bar"><i style="margin-left:${v < 0 ? 50 + v * 50 : 50}%;width:${Math.abs(v) * 50}%;background:${m.color}"></i></div><span class="v">${(v * 100).toFixed(0)}</span></div>`; }).join("");
+    const grp = G.groups.map((x) => { const v = Number(ap[String(x.id)] ?? 0.5); return `<div class="row"><span class="n">${esc(x.name)}</span><div class="bar"><i style="width:${(v * 100).toFixed(0)}%;background:${m.color}"></i></div><span class="v">${(v * 100).toFixed(0)} %</span></div>`; }).join("");
+    return `<div class="hero" style="background:linear-gradient(160deg,${esc(m.color)}77,#0b1a2b 75%)"><div class="logo" style="background:${esc(m.color)};width:56px;height:56px;border-radius:16px;font-size:24px;margin-bottom:10px">${mark(m).replace('width:44px;height:44px', 'width:56px;height:56px')}</div><h1 style="font-size:30px">${esc(m.name)}</h1><p class="mu" style="max-width:none">${m.seats} Sitze im Bundestag${isChancellor() ? " · stellt den Kanzler" : ""}</p></div>
+    ${rcard("settings", ICON.user, "Einstellungen", "Name, Farbe und Logo ändern")}
+    <div class="card"><h2>Zufriedenheit der Wählergruppen</h2>${grp}</div>
+    <div class="card"><h2>Politisches Profil</h2>${prof}<p class="sm mu">Skala von −100 bis +100. Wirtschaft: positiv = marktliberal. Gesellschaft: positiv = konservativ. Europa: positiv = pro EU. Migration: positiv = restriktiv. Klima: positiv = ambitioniert. Sicherheit: positiv = starker Staat.</p></div>`;
+  },
+  async more() {
+    return `<div class="sech" style="margin-top:4px">Mehr</div>
+    ${rcard("settings", ICON.user, "Einstellungen", "Name, Farbe und Logo ändern")}
+    ${rcard("chat", ICON.chat, "Chat", "Global, Partei, Koalition und Bundestag")}
+    <div class="card"><h3>So funktioniert PolitikSim</h3><p class="sm mu">Jeden Spieltag (24 Stunden) gibt es zwei neue Ereignisse. Deine Entscheidungen verändern die Zufriedenheit der Wählergruppen. Alle 10 Spieltage ist Bundestagswahl. Gesetze kommen zwei Spieltage nach dem Antrag zur Abstimmung. Kanzler kann nur ein echter Spieler werden.</p></div>
+    <button class="b g" id="lo" style="width:100%">Abmelden</button>`;
+  },
+  async news() {
     const g = G.game, evs = await api.loadTodayEvents(g.current_day);
     const [dec, polls] = await Promise.all([api.loadMyDecisions(evs.map((e) => e.id)), api.loadPolls(g.current_day)]);
     const chosen = Object.fromEntries(dec.map((d) => [d.event_id, d.option_index]));
@@ -146,7 +246,7 @@ const views = {
     const ap = stats(G.myParty).approval || {};
     const grp = G.groups.map((x) => { const v = Number(ap[String(x.id)] ?? 0.5); return `<div class="row"><span class="n">${esc(x.name)}</span><div class="bar"><i style="width:${(v * 100).toFixed(0)}%;background:${G.myParty.color}"></i></div><span class="v">${(v * 100).toFixed(0)} %</span></div>`; }).join("");
     const gov = G.coalition ? `Regierung: ${G.coalition.party_ids.map((i) => esc(pName(i))).join(" + ")} · ${G.coalition.seats} Sitze${G.coalition.is_majority ? "" : " (Minderheitsregierung)"}` : "Keine Regierung gebildet. Koalitionen bildest du nach einer Wahl.";
-    return `<div class="card"><h2>Spieltag ${g.current_day}</h2><p class="mu">Nächster Tageswechsel in <b id="cd"></b>. Nächste Bundestagswahl in ${nextElection} Tag${nextElection === 1 ? "" : "en"}.</p><p>${gov}</p>${g.dev_mode ? '<p id="err" class="err sm"></p><button class="b g" id="dv">Tag vorspulen (Testmodus)</button>' : ""}</div>
+    return `<div class="card"><h2>Spieltag ${g.current_day}</h2><p class="mu">Nächster Tageswechsel in <b id="cd"></b>. Nächste Bundestagswahl in ${nextElection} Tag${nextElection === 1 ? "" : "en"}.</p><p>${gov}</p></div>
     <div class="grid">${ev}</div><div class="grid"><div class="card"><h2>Umfrage</h2>${polls.length ? bars([...polls].sort((a, b) => b.share - a.share)) : '<p class="mu">Noch keine Umfrage.</p>'}</div><div class="card"><h2>Zufriedenheit der Wählergruppen mit dir</h2>${grp}</div></div>`;
   },
   async parl() {
@@ -160,7 +260,7 @@ const views = {
   async laws() {
     const laws = await api.loadLaws();
     const cls = (s) => (s === "Angenommen" ? "ok" : s === "Abgelehnt" ? "no" : s === "Abstimmung" ? "go" : "");
-    const list = laws.length ? laws.map((l) => `<div class="card" style="margin-bottom:10px"><div class="top" style="margin:0"><b>${esc(l.title)}</b><span class="sp"></span><span class="pill ${cls(l.status)}">${l.status}</span></div><p class="mu sm">${esc(l.description)}</p><p class="sm">Antrag von <b>${esc(pName(l.author_party_id))}</b> an Spieltag ${l.proposed_day}${l.yes_seats != null ? ` · Ja ${l.yes_seats} / Nein ${l.no_seats}` : ""}</p>${voteHtml(l)}</div>`).join("") : '<p class="mu">Noch keine Gesetzesanträge. Stelle den ersten Antrag.</p>';
+    const list = laws.length ? laws.map((l) => `<div class="card" style="margin-bottom:10px"><div class="top" style="margin:0"><b>${esc(l.title)}</b>${l.kind === "haushalt" ? ' <span class="pill">Haushalt</span>' : ""}<span class="sp"></span><span class="pill ${cls(l.status)}">${l.status}</span></div><p class="mu sm">${esc(l.description)}</p><p class="sm">Antrag von <b>${esc(pName(l.author_party_id))}</b> an Spieltag ${l.proposed_day}${l.yes_seats != null ? ` · Ja ${l.yes_seats} / Nein ${l.no_seats}` : ""}</p>${voteHtml(l)}</div>`).join("") : '<p class="mu">Noch keine Gesetzesanträge. Stelle den ersten Antrag.</p>';
     return `<div class="grid"><div class="card"><h2>Gesetzesantrag stellen</h2><label for="ln">Gesetzesname</label><input id="ln" maxlength="80"><label for="ld">Beschreibung (mindestens 10 Zeichen)</label><textarea id="ld" rows="4" maxlength="500"></textarea><p id="err" class="err sm"></p><button class="b" id="pl">Antrag einbringen</button><p class="sm mu" style="margin-top:12px">Ablauf: Entwurf, Debatte, Abstimmung, dann Annahme oder Ablehnung. Es entscheidet die einfache Mehrheit der Sitze.</p></div><div><h2>Gesetze</h2>${list}</div></div>`;
   },
   async coal() {
@@ -225,6 +325,33 @@ const views = {
 
 /* ---------- Ereignisse nach dem Rendern ---------- */
 const after = {
+  campaign() {
+    document.querySelectorAll("[data-ca]").forEach((b) => b.onclick = guard(async () => {
+      await api.campaignAction(b.dataset.ca, b.dataset.one === "1" ? Number($("#cg").value) : null);
+      G = await api.loadGame(); render();
+    }));
+  },
+  budget() {
+    const bp = $("#bp"); if (!bp) return;
+    bp.onclick = guard(async () => {
+      const { budget: b } = await api.loadBudget();
+      const items = {}, parts = [];
+      document.querySelectorAll(".bi").forEach((i) => {
+        const k = i.dataset.k, v = Number(i.value);
+        if (!Number.isFinite(v) || v <= 0) throw new Error("Bitte gültige Beträge eingeben.");
+        items[k] = v; const d = Math.round(v - Number(b.items[k])); if (d) parts.push(`${k} ${d > 0 ? "+" : ""}${d} Mrd.`);
+      });
+      const tax = Number($("#bt").value);
+      await api.proposeBudget(items, tax, `Haushaltsentwurf des Kanzlers: Steuerquote ${b.tax_rate} → ${tax} %${parts.length ? "; " + parts.join(", ") : ""}.`);
+      render();
+    });
+  },
+  home() {
+    const dv = $("#dv");
+    if (dv) dv.onclick = guard(async () => { dv.disabled = true; dv.textContent = "Wird vorgespult …"; await api.devAdvance(1, TICK_FUNCTION); G = await api.loadGame(); render(); });
+    clock();
+  },
+  more() { $("#lo").onclick = guard(async () => { await api.signOut(); location.reload(); }); },
   settings() {
     $("#sp").onclick = guard(async () => {
       await api.updateParty({ name: $("#sn").value, color: $("#sc").value, logoFile: $("#sl").files[0] || null, removeLogo: !!$("#rl")?.checked });
@@ -235,7 +362,7 @@ const after = {
     };
   },
   parl() { bindVotes(); },
-  home() {
+  news() {
     document.querySelectorAll(".opt[data-e]").forEach((b) => b.onclick = guard(async () => { await api.decide(b.dataset.e, Number(b.dataset.o)); G = await api.loadGame(); render(); }));
     const dv = $("#dv");
     if (dv) dv.onclick = guard(async () => { dv.disabled = true; dv.textContent = "Wird vorgespult …"; await api.devAdvance(1, TICK_FUNCTION); G = await api.loadGame(); render(); });
